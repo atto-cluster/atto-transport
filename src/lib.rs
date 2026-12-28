@@ -1,0 +1,68 @@
+use rustls::{
+    pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName},
+    server::WebPkiClientVerifier,
+    ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection, StreamOwned,
+};
+use std::{
+    io,
+    net::{SocketAddr, TcpStream},
+    sync::Arc,
+    time::Duration,
+};
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+const TIMEOUT: Duration = Duration::from_secs(5);
+fn prepare(s: &TcpStream) -> Result<()> {
+    s.set_nodelay(true)?;
+    s.set_read_timeout(Some(TIMEOUT))?;
+    s.set_write_timeout(Some(TIMEOUT))?;
+    Ok(())
+}
+fn trust(ca: Vec<u8>) -> Result<RootCertStore> {
+    let mut roots = RootCertStore::empty();
+    roots.add(CertificateDer::from(ca))?;
+    Ok(roots)
+}
+pub struct Listener(Arc<ServerConfig>, Vec<u8>);
+impl Listener {
+    pub fn new(ca: Vec<u8>, cert: Vec<u8>, key: Vec<u8>, allowed: Vec<u8>) -> Result<Self> {
+        let verifier = WebPkiClientVerifier::builder(Arc::new(trust(ca)?)).build()?;
+        let cfg = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(vec![cert.into()], PrivatePkcs8KeyDer::from(key).into())?;
+        Ok(Self(Arc::new(cfg), allowed))
+    }
+    pub fn accept(&self, mut s: TcpStream) -> Result<StreamOwned<ServerConnection, TcpStream>> {
+        prepare(&s)?;
+        let mut conn = ServerConnection::new(self.0.clone())?;
+        while conn.is_handshaking() {
+            conn.complete_io(&mut s)?;
+        }
+        if conn
+            .peer_certificates()
+            .and_then(|c| c.first())
+            .map(|c| c.as_ref())
+            != Some(self.1.as_slice())
+        {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
+        }
+        Ok(StreamOwned::new(conn, s))
+    }
+}
+pub fn connect(
+    addr: SocketAddr,
+    name: String,
+    ca: Vec<u8>,
+    cert: Vec<u8>,
+    key: Vec<u8>,
+) -> Result<StreamOwned<ClientConnection, TcpStream>> {
+    let cfg = ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
+        .with_root_certificates(trust(ca)?)
+        .with_client_auth_cert(vec![cert.into()], PrivatePkcs8KeyDer::from(key).into())?;
+    let mut conn = ClientConnection::new(Arc::new(cfg), ServerName::try_from(name)?)?;
+    let mut s = TcpStream::connect_timeout(&addr, TIMEOUT)?;
+    prepare(&s)?;
+    while conn.is_handshaking() {
+        conn.complete_io(&mut s)?;
+    }
+    Ok(StreamOwned::new(conn, s))
+}
