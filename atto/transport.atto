@@ -1,0 +1,33 @@
+// atto-transport: Atto contract fixture — NOT_EXECUTED.
+//
+// The org language policy (README.md) names Rust and Atto as the only
+// implementation and testing languages. tests/model.rs carries the Rust
+// contract model; this file mirrors the same rules in Atto. The Atto
+// backend for this repo has not been verified yet, so every case here is
+// NOT_EXECUTED until a backend lands and this file actually runs. Skipped
+// cases never count as passing.
+use namespace transport;
+
+// Positive: ordering holds inside a domain. Messages on one channel are
+// delivered in send order; the domain is the unit of ordering.
+pub fnc ordered_in_domain(int same_domain, int out_of_order) -> bool {
+  return same_domain == 1 && out_of_order == 0;
+}
+
+// Negative: cancellation is observed. A cancelled send stops before the
+// next chunk; it does not silently complete.
+pub fnc cancellation_observed(int cancelled) -> bool {
+  return cancelled == 1;
+}
+
+// Positive: a disconnect is reported, not assumed. The peer learns the
+// link broke; silence is never taken as success.
+pub fnc disconnect_reported(int reported) -> bool {
+  return reported == 1;
+}
+
+// Positive: credit is conserved across a disconnect. Held plus in-flight
+// equals the total before and after — credit never leaks or duplicates.
+pub fnc credits_conserved(int before, int after) -> bool {
+  return before == after;
+}
