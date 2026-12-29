@@ -22,9 +22,29 @@ fn trust(ca: Vec<u8>) -> Result<RootCertStore> {
     roots.add(CertificateDer::from(ca))?;
     Ok(roots)
 }
-pub struct Listener(Arc<ServerConfig>, Vec<u8>);
+pub struct Listener(Arc<ServerConfig>, Vec<(u64, Vec<u8>)>);
 impl Listener {
     pub fn new(ca: Vec<u8>, cert: Vec<u8>, key: Vec<u8>, allowed: Vec<u8>) -> Result<Self> {
+        Self::with_peers(ca, cert, key, vec![(1, allowed)])
+    }
+    /// Map distinct TLS leaves to fixed peer IDs. Do not trust an ID in application bytes.
+    pub fn with_peers(
+        ca: Vec<u8>,
+        cert: Vec<u8>,
+        key: Vec<u8>,
+        allowed: Vec<(u64, Vec<u8>)>,
+    ) -> Result<Self> {
+        if !(1..=256).contains(&allowed.len())
+            || allowed.iter().enumerate().any(|(i, (id, leaf))| {
+                *id == 0
+                    || leaf.is_empty()
+                    || allowed[..i]
+                        .iter()
+                        .any(|(prev, pin)| prev == id || pin == leaf)
+            })
+        {
+            return Err("ambiguous or empty peer configuration".into());
+        }
         let verifier = WebPkiClientVerifier::builder_with_provider(
             Arc::new(trust(ca)?),
             Arc::new(rustls::crypto::ring::default_provider()),
@@ -37,21 +57,29 @@ impl Listener {
                 .with_single_cert(vec![cert.into()], PrivatePkcs8KeyDer::from(key).into())?;
         Ok(Self(Arc::new(cfg), allowed))
     }
-    pub fn accept(&self, mut s: TcpStream) -> Result<StreamOwned<ServerConnection, TcpStream>> {
+    pub fn accept(&self, s: TcpStream) -> Result<StreamOwned<ServerConnection, TcpStream>> {
+        self.identify(s).map(|(_, s)| s)
+    }
+    pub fn identify(
+        &self,
+        mut s: TcpStream,
+    ) -> Result<(u64, StreamOwned<ServerConnection, TcpStream>)> {
         prepare(&s)?;
         let mut conn = ServerConnection::new(self.0.clone())?;
         while conn.is_handshaking() {
             conn.complete_io(&mut s)?;
         }
-        if conn
+        let peer = conn
             .peer_certificates()
-            .and_then(|c| c.first())
-            .map(|c| c.as_ref())
-            != Some(self.1.as_slice())
-        {
-            return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
-        }
-        Ok(StreamOwned::new(conn, s))
+            .and_then(|chain| chain.first())
+            .and_then(|leaf| {
+                self.1
+                    .iter()
+                    .find(|(_, pin)| pin.as_slice() == leaf.as_ref())
+            })
+            .map(|(id, _)| *id)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::PermissionDenied))?;
+        Ok((peer, StreamOwned::new(conn, s)))
     }
 }
 pub fn connect(
