@@ -1,0 +1,61 @@
+fn credentials() -> (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>) {
+    use rcgen::*;
+    let mut p = CertificateParams::default();
+    p.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let root = KeyPair::generate().unwrap();
+    let ca = p.self_signed(&root).unwrap();
+    let leaf = |name: &str| {
+        let k = KeyPair::generate().unwrap();
+        let mut p = CertificateParams::new(vec![name.to_string()]).unwrap();
+        p.distinguished_name.push(DnType::CommonName, name);
+        let cert = p.signed_by(&k, &ca, &root).unwrap();
+        (cert.der().to_vec(), k.serialize_der())
+    };
+    let (s, sk) = leaf("localhost");
+    let (c, ck) = leaf("client.local");
+    (ca.der().to_vec(), s, sk, c, ck)
+}
+use atto_transport::{
+    proxy::{Failure, Identity, Proxy},
+    Listener,
+};
+use atto_wire::{Frame, Kind};
+use std::net::TcpListener;
+#[test]
+fn route_change_and_ambiguous_disconnect() {
+    let (ca, s, sk, c, ck) = credentials();
+    let tls = Listener::new(ca.clone(), s, sk, c.clone()).unwrap();
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let routes = vec![(socket.local_addr().unwrap(), "localhost".to_string())];
+    let task = std::thread::spawn(move || {
+        let accept = || tls.accept(socket.accept().unwrap().0).unwrap();
+        let mut io = accept();
+        for kind in [Kind::Processed, Kind::Stale] {
+            let mut f = Frame::read(&mut io).unwrap();
+            assert_eq!(f.epoch, 1);
+            f.kind = kind;
+            f.payload.clear();
+            f.write(&mut io).unwrap();
+        }
+        drop(io);
+        let mut io = accept();
+        assert_eq!(Frame::read(&mut io).unwrap().epoch, 2);
+    });
+    let mut p = Proxy::new(
+        3,
+        2,
+        Identity {
+            ca,
+            leaf: c,
+            key: ck,
+        },
+    );
+    assert!(p.install(1, 1, routes.clone()));
+    assert_eq!(p.send(1, 1, vec![1]), Ok(Kind::Processed));
+    assert_eq!(p.send(1, 2, vec![1]), Ok(Kind::Stale));
+    assert!(!p.install(1, 1, routes.clone()));
+    assert_eq!(p.send(1, 2, vec![1]), Err(Failure::Unavailable));
+    assert!(p.install(2, 2, routes));
+    assert_eq!(p.send(1, 2, vec![1]), Err(Failure::Uncertain));
+    task.join().unwrap();
+}

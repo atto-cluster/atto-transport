@@ -25,10 +25,16 @@ fn trust(ca: Vec<u8>) -> Result<RootCertStore> {
 pub struct Listener(Arc<ServerConfig>, Vec<u8>);
 impl Listener {
     pub fn new(ca: Vec<u8>, cert: Vec<u8>, key: Vec<u8>, allowed: Vec<u8>) -> Result<Self> {
-        let verifier = WebPkiClientVerifier::builder(Arc::new(trust(ca)?)).build()?;
-        let cfg = ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-            .with_client_cert_verifier(verifier)
-            .with_single_cert(vec![cert.into()], PrivatePkcs8KeyDer::from(key).into())?;
+        let verifier = WebPkiClientVerifier::builder_with_provider(
+            Arc::new(trust(ca)?),
+            Arc::new(rustls::crypto::ring::default_provider()),
+        )
+        .build()?;
+        let cfg =
+            ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                .with_protocol_versions(&[&rustls::version::TLS13])?
+                .with_client_cert_verifier(verifier)
+                .with_single_cert(vec![cert.into()], PrivatePkcs8KeyDer::from(key).into())?;
         Ok(Self(Arc::new(cfg), allowed))
     }
     pub fn accept(&self, mut s: TcpStream) -> Result<StreamOwned<ServerConnection, TcpStream>> {
@@ -55,9 +61,11 @@ pub fn connect(
     cert: Vec<u8>,
     key: Vec<u8>,
 ) -> Result<StreamOwned<ClientConnection, TcpStream>> {
-    let cfg = ClientConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-        .with_root_certificates(trust(ca)?)
-        .with_client_auth_cert(vec![cert.into()], PrivatePkcs8KeyDer::from(key).into())?;
+    let cfg =
+        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .with_root_certificates(trust(ca)?)
+            .with_client_auth_cert(vec![cert.into()], PrivatePkcs8KeyDer::from(key).into())?;
     let mut conn = ClientConnection::new(Arc::new(cfg), ServerName::try_from(name)?)?;
     let mut s = TcpStream::connect_timeout(&addr, TIMEOUT)?;
     prepare(&s)?;
@@ -66,3 +74,5 @@ pub fn connect(
     }
     Ok(StreamOwned::new(conn, s))
 }
+
+pub mod proxy;
