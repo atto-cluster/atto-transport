@@ -91,3 +91,36 @@ fn one_tls_accept_for_distinct_actors_and_reject_cross_actor_receipt() {
     assert_eq!(pool.send(6, 1, 10, 1234), Err(Failure::Uncertain));
     task.join().unwrap();
 }
+
+#[test]
+fn shard_revalidation_requires_exact_rediscovery() {
+    use atto_transport::proxy::ActorPool;
+    use wire_v2::v2::{Offer, Request};
+    let (ca, s, sk, c, ck) = credentials();
+    let tls = Listener::new(ca.clone(), s, sk, c.clone()).unwrap();
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = socket.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        for result in [wire_v2::Kind::Stale, wire_v2::Kind::Processed] {
+            let mut io = tls.accept(socket.accept().unwrap().0).unwrap();
+            let hello = Offer::read(&mut io).unwrap();
+            hello.write(&mut io).unwrap();
+            let mut f = Request::read(3, &mut io).unwrap().frame;
+            f.payload.clear();
+            f.kind = result;
+            f.write(&mut io).unwrap();
+        }
+    });
+    let mut p = ActorPool::new(vec![6], 2, 3, Identity { ca, leaf: c, key: ck }).unwrap();
+    let route = vec![(addr, "localhost".to_string())];
+    assert!(p.install(5, 3, route.clone()));
+    assert!(!p.revalidate(5, 3, &route));
+    assert_eq!(p.send(6, 1, 7, 999), Ok(Kind::Stale));
+    assert!(!p.revalidate(4, 3, &route));
+    assert!(!p.revalidate(5, 2, &route));
+    assert!(!p.revalidate(5, 3, &[(addr, "other.test".into())]));
+    assert_eq!(p.send(6, 1, 7, 999), Err(Failure::Unavailable));
+    assert!(p.revalidate(5, 3, &route));
+    assert_eq!(p.send(6, 1, 7, 999), Ok(Kind::Processed));
+    server.join().unwrap();
+}

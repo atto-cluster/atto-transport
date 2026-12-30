@@ -238,6 +238,7 @@ fn only_matching_terminal_inline_responses_are_valid() {
 pub struct ActorPool {
     allowed: Vec<u64>,
     session: CreditProxy,
+    last: Vec<(SocketAddr, String)>,
 }
 
 impl ActorPool {
@@ -249,11 +250,27 @@ impl ActorPool {
         }
         actors.sort_unstable();
         actors.dedup();
-        Ok(Self { session: CreditProxy::new(actors[0], sender, schema, id), allowed: actors })
+        Ok(Self { session: CreditProxy::new(actors[0], sender, schema, id), allowed: actors, last: Vec::new() })
     }
 
     pub fn install(&mut self, epoch: u64, incarnation: u64, endpoints: Vec<(SocketAddr, String)>) -> bool {
-        self.session.install(epoch, incarnation, endpoints)
+        if !self.session.install(epoch, incarnation, endpoints.clone()) { return false; }
+        self.last = endpoints;
+        true
+    }
+
+    /// Use only after authenticated discovery confirms the owner again.
+    /// A failed leadership transfer may leave the same owner and epoch.
+    /// Never substitute another endpoint or roll back the term.
+    pub fn revalidate(&mut self, epoch: u64, incarnation: u64, endpoints: &[(SocketAddr, String)]) -> bool {
+        let p = &mut self.session.pool;
+        if !p.routes.is_empty() || self.last.is_empty() || self.last != endpoints
+            || epoch != p.epoch || incarnation != p.incarnation {
+            return false;
+        }
+        p.routes = self.last.iter().map(|(a,n)| (*a, n.clone(), None)).collect();
+        p.next = 0;
+        true
     }
 
     pub fn send(&mut self, actor: u64, delivery: u64, value: u64, deadline_ms: u64)
