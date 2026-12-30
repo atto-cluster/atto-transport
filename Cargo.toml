@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+wire-v2 = { package = "atto-wire", git = "https://github.com/atto-cluster/atto-wire.git", rev = "28f0783f0f97efb382ed46fd143a8f6f8358c1d5" }
 atto-wire = { git = "https://github.com/atto-cluster/atto-wire.git", rev = "aab6ab0dd1571da40d1ad1b95183947416786fa3" }
 
 rustls = { version = "0.23", default-features = false, features = ["ring","std"] }
