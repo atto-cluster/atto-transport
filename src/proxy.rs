@@ -138,9 +138,15 @@ impl CreditProxy {
         delta: u64,
         deadline_ms: u64,
     ) -> std::result::Result<Kind, Failure> {
+        self.send_to(self.pool.actor, correlation, delta, deadline_ms)
+    }
+
+    fn send_to(
+        &mut self, actor: u64, correlation: u64, delta: u64, deadline_ms: u64,
+    ) -> std::result::Result<Kind, Failure> {
         use wire_v2::v2::{Offer, Request};
         let p = &mut self.pool;
-        if [correlation, deadline_ms, p.actor, p.sender, self.schema].contains(&0) {
+        if [correlation, deadline_ms, actor, p.sender, self.schema].contains(&0) {
             return Err(Failure::Invalid);
         }
         let request = Request {
@@ -150,7 +156,7 @@ impl CreditProxy {
                 schema: self.schema,
                 correlation,
                 payload: delta.to_be_bytes().to_vec(),
-                actor: p.actor,
+                actor,
                 sender: p.sender,
                 epoch: p.epoch,
                 incarnation: p.incarnation,
@@ -224,5 +230,38 @@ fn only_matching_terminal_inline_responses_are_valid() {
             _ => wrong.kind = wire_v2::Kind::Admitted,
         }
         assert_eq!(inline_result(request.clone(), wrong), Err(Failure::Uncertain));
+    }
+}
+
+/// Sequential actor references on a common authenticated shard and schema.
+/// A route change invalidates the whole shard. Only one request is outstanding.
+pub struct ActorPool {
+    allowed: Vec<u64>,
+    session: CreditProxy,
+}
+
+impl ActorPool {
+    pub fn new(mut actors: Vec<u64>, sender: u64, schema: u64, id: Identity)
+        -> std::result::Result<Self, Failure>
+    {
+        if !(1..=4096).contains(&actors.len()) || actors.contains(&0) || sender == 0 || schema == 0 {
+            return Err(Failure::Invalid);
+        }
+        actors.sort_unstable();
+        actors.dedup();
+        Ok(Self { session: CreditProxy::new(actors[0], sender, schema, id), allowed: actors })
+    }
+
+    pub fn install(&mut self, epoch: u64, incarnation: u64, endpoints: Vec<(SocketAddr, String)>) -> bool {
+        self.session.install(epoch, incarnation, endpoints)
+    }
+
+    pub fn send(&mut self, actor: u64, delivery: u64, value: u64, deadline_ms: u64)
+        -> std::result::Result<Kind, Failure>
+    {
+        if self.allowed.binary_search(&actor).is_err() {
+            return Err(Failure::Invalid);
+        }
+        self.session.send_to(actor, delivery, value, deadline_ms)
     }
 }

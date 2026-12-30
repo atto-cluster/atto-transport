@@ -59,3 +59,35 @@ fn route_change_and_ambiguous_disconnect() {
     assert_eq!(p.send(1, 2, vec![1]), Err(Failure::Uncertain));
     task.join().unwrap();
 }
+
+#[test]
+fn one_tls_accept_for_distinct_actors_and_reject_cross_actor_receipt() {
+    use atto_transport::proxy::ActorPool;
+    use wire_v2::v2::{Offer, Request};
+    let (ca, s, sk, c, ck) = credentials();
+    let tls = Listener::new(ca.clone(), s, sk, c.clone()).unwrap();
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = socket.local_addr().unwrap();
+    let task = std::thread::spawn(move || {
+        let mut io = tls.accept(socket.accept().unwrap().0).unwrap();
+        let hello = Offer::read(&mut io).unwrap();
+        assert_eq!(hello.schema, 3);
+        hello.write(&mut io).unwrap();
+        for actor in [4, 5, 6] {
+            let mut frame = Request::read(3, &mut io).unwrap().frame;
+            assert_eq!((frame.actor, frame.correlation), (actor, 1));
+            frame.kind = wire_v2::Kind::Processed;
+            frame.payload.clear();
+            if actor == 6 { frame.actor = 5; }
+            frame.write(&mut io).unwrap();
+        }
+    });
+    let mut pool = ActorPool::new(vec![5,4,6], 2, 3, Identity { ca, leaf: c, key: ck }).unwrap();
+    assert!(pool.install(1, 1, vec![(addr, "localhost".into())]));
+    assert_eq!(pool.send(7, 1, 10, 1234), Err(Failure::Invalid));
+    for id in [4,5] {
+        assert_eq!(pool.send(id, 1, 10, 1234), Ok(Kind::Processed));
+    }
+    assert_eq!(pool.send(6, 1, 10, 1234), Err(Failure::Uncertain));
+    task.join().unwrap();
+}
