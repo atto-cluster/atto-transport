@@ -104,3 +104,5 @@ pub fn connect(
 }
 
 pub mod proxy;
+
+pub mod pipeline;
