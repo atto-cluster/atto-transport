@@ -89,14 +89,33 @@ pub fn connect(
     cert: Vec<u8>,
     key: Vec<u8>,
 ) -> Result<StreamOwned<ClientConnection, TcpStream>> {
+    connect_with_timeout(addr, name, ca, cert, key, TIMEOUT)
+}
+
+/// Choose a shorter per-operation timeout for transient status probes.
+/// Caps TCP connect and blocking socket I/O separately. Callers must check
+/// their overall deadline again before acting on a successful observation.
+pub fn connect_with_timeout(
+    addr: SocketAddr,
+    name: String,
+    ca: Vec<u8>,
+    cert: Vec<u8>,
+    key: Vec<u8>,
+    timeout: Duration,
+) -> Result<StreamOwned<ClientConnection, TcpStream>> {
+    if timeout.is_zero() || timeout > TIMEOUT {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
+    }
     let cfg =
         ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
             .with_protocol_versions(&[&rustls::version::TLS13])?
             .with_root_certificates(trust(ca)?)
             .with_client_auth_cert(vec![cert.into()], PrivatePkcs8KeyDer::from(key).into())?;
     let mut conn = ClientConnection::new(Arc::new(cfg), ServerName::try_from(name)?)?;
-    let mut s = TcpStream::connect_timeout(&addr, TIMEOUT)?;
-    prepare(&s)?;
+    let mut s = TcpStream::connect_timeout(&addr, timeout)?;
+    s.set_nodelay(true)?;
+    s.set_read_timeout(Some(timeout))?;
+    s.set_write_timeout(Some(timeout))?;
     while conn.is_handshaking() {
         conn.complete_io(&mut s)?;
     }
