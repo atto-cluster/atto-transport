@@ -104,7 +104,7 @@ pub fn connect_with_timeout(
     timeout: Duration,
 ) -> Result<StreamOwned<ClientConnection, TcpStream>> {
     if timeout.is_zero() || timeout > TIMEOUT {
-        return Err(io::ErrorKind::InvalidInput.into());
+        return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
     }
     let cfg =
         ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
